@@ -1,0 +1,17 @@
+# Phase 1: exploration, download, replayer
+pandas==3.1.2
+pyarrow==26.0.1
+kaggle==2.2.5
+pyodbc==5.5.0
+python-dotenv==1.2.4
+jupyter==1.1.1
+
+# Phase 3: local Spark tests
+# delta-spark pulls in a matching pyspark (installed: pyspark 4.3.0).
+# Re-check against the Databricks serverless Spark version before Phase 3.
+delta-spark==4.5.0
+pyspark==4.3.0
+pytest==9.2.0
+
+# Dev tooling
+ruff==0.17.7

@@ -1,0 +1,55 @@
+ # --- Secrets: never commit ---
+.env
+.env.*
+!.env.example
+kaggle.json
+*.pem
+*.key
+secrets/
+
+# --- Private working notes (Claude instructions and progress log) ---
+CLAUDE.md
+.claude/
+docs/progress.md
+
+# --- Raw data: only the four Olist files the pipeline uses are committed ---
+# "dataset/*" (not "dataset/") so the "!" exceptions below can re-include single files.
+dataset/*
+!dataset/olist_orders_dataset.csv
+!dataset/olist_order_items_dataset.csv
+!dataset/olist_customers_dataset.csv
+!dataset/olist_order_payments_dataset.csv
+data/
+
+# --- Python ---
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- Local Spark / Delta output from tests ---
+spark-warehouse/
+metastore_db/
+derby.log
+*.crc
+
+# --- Databricks CLI ---
+.databricks/
+
+# --- Editors and OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,2 @@
+# Store the source CSVs byte for byte: no line-ending conversion on Windows checkouts.
+dataset/*.csv -text
