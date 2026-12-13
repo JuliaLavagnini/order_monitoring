@@ -1,0 +1,27 @@
+# Local SQL Server, standing in for Azure SQL Database during Phases 1 to 3.
+# Start:  docker compose up -d      Stop: docker compose stop      Remove (keeps data): docker compose down
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2025-latest
+    container_name: order-monitoring-sql
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer                         # free edition, full feature set, not for production
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?set MSSQL_SA_PASSWORD in .env}
+      MSSQL_MEMORY_LIMIT_MB: "2048"                # SQL Server's own cap; it otherwise grabs most of the container's RAM
+    mem_limit: 3g                                  # hard cap for the container (Docker has about 8 GB in total)
+    ports:
+      - "127.0.0.1:1433:1433"                      # only reachable from this laptop, not the local network
+    volumes:
+      - sqlserver-data:/var/opt/mssql              # database files survive `docker compose down`
+    healthcheck:
+      # $$ stops Compose expanding the variable, so the shell inside the container reads it instead
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' -b -o /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: "no"                                  # don't start with Docker Desktop; start it when working on this project
+
+volumes:
+  sqlserver-data:
