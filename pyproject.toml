@@ -1,0 +1,10 @@
+[tool.pytest.ini_options]
+pythonpath = ["."]          # lets tests `import replayer` without installing the package
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"    # the project's minimum; matches Databricks serverless more closely than 3.14
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

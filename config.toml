@@ -1,0 +1,21 @@
+# Non-secret settings. Connection details and passwords live in .env, never here.
+
+[data]
+dataset_dir = "dataset"
+
+[replay]
+# Seed for every random choice (order sampling now, fault injection later), so runs are reproducible.
+seed = 42
+
+# How many orders to replay. 0 = all 99,441. Use a small number while developing.
+sample_orders = 0
+
+# Source time is divided by this. Olist covers about 774 days, so 4000 gives a replay of about 4.6 hours.
+# The 6-day median shipping SLA becomes about 2 minutes 10 seconds.
+compression_factor = 4000
+
+# Paced mode: how often the replayer wakes up and inserts every event that has become due.
+tick_seconds = 1.0
+
+# Rows per INSERT round trip.
+batch_size = 1000
