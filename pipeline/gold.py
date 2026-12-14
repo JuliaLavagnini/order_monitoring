@@ -53,3 +53,47 @@ def stuck_orders(
             F.round(overdue_seconds * compression_factor / 3600, 1).alias("overdue_hours"),
         )
     )
+
+
+def sla_breaches(
+    order_state: DataFrame, as_of: datetime, fallback_replay: timedelta, compression_factor: float
+) -> DataFrame:
+    """Every order that missed its deadline, as of as_of, and how long it waited past it.
+
+    open:   paid, not handed over, deadline passed. Exactly the rows of stuck_orders at the same as_of.
+    closed: handed over (SHIPPED, or DELIVERED if SHIPPED is missing) after the deadline.
+    waited_hours runs from the deadline to the hand-over, or to as_of while still open, in source hours.
+
+    A closed breach doesn't need a payment event: the seller's deadline stands on its own, and an order
+    that shipped late was late whatever the payment record says. A fallback deadline does need one.
+    """
+    at = F.lit(as_of).cast("timestamp")
+
+    def happened(col: str):
+        return F.col(col).isNotNull() & (F.col(col) <= at)
+
+    handed_over = F.when(happened("shipped_at"), F.col("shipped_at")).when(
+        happened("delivered_at"), F.col("delivered_at")
+    )
+    is_open = happened("paid_at") & F.col("handed_over_at").isNull() & (F.col("deadline") <= at)
+    is_closed = F.col("handed_over_at") > F.col("deadline")  # NULL (no deadline / not handed over) -> not a breach
+    waited_until = F.coalesce(F.col("handed_over_at"), F.col("_as_of"))
+    waited_seconds = (F.unix_micros(waited_until) - F.unix_micros(F.col("deadline"))) / 1_000_000
+    return (
+        with_effective_deadline(order_state, fallback_replay)
+        .withColumn("_as_of", at)
+        .withColumn("handed_over_at", handed_over)
+        .filter(is_open | is_closed)
+        .select(
+            "order_id",
+            "customer_state",
+            "order_value",
+            "paid_at",
+            "deadline",
+            "deadline_source",
+            "handed_over_at",
+            F.when(F.col("handed_over_at").isNull(), "open").otherwise("closed").alias("breach_status"),
+            F.round(waited_seconds * compression_factor / 3600, 1).alias("waited_hours"),
+            F.col("_as_of").alias("as_of"),
+        )
+    )

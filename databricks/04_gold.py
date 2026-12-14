@@ -1,8 +1,12 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # Gold: `gold.stuck_orders`, paid orders not shipped by their deadline
+# MAGIC # Gold: `gold.stuck_orders` and `gold.sla_breaches`
 # MAGIC
-# MAGIC A snapshot as of one moment on the replay clock (`as_of`), rebuilt in full and overwritten every run.
+# MAGIC `stuck_orders`: paid orders not shipped by their deadline. `sla_breaches`: every missed deadline, open
+# MAGIC (the same orders as stuck_orders) or closed (handed over late), with how long it waited.
+# MAGIC
+# MAGIC Both are snapshots as of one moment on the replay clock (`as_of`), rebuilt in full and overwritten every run.
+# MAGIC They are computed in one notebook so they always share the same `as_of` and agree with each other.
 # MAGIC Overwriting is idempotent, and it has to be a full rebuild: an order becomes stuck when the clock passes
 # MAGIC its deadline, without any new event arriving.
 # MAGIC
@@ -20,7 +24,7 @@ if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
 from pipeline.config import load_sla_config  # noqa: E402
-from pipeline.gold import stuck_orders  # noqa: E402
+from pipeline.gold import sla_breaches, stuck_orders  # noqa: E402
 
 # COMMAND ----------
 
@@ -30,7 +34,8 @@ catalog = dbutils.widgets.get("catalog")
 
 events_table = f"{catalog}.silver.order_events"
 state_table = f"{catalog}.silver.order_state"
-target_table = f"{catalog}.gold.stuck_orders"
+stuck_table = f"{catalog}.gold.stuck_orders"
+breaches_table = f"{catalog}.gold.sla_breaches"
 
 spark.conf.set("spark.sql.session.timeZone", "UTC")
 
@@ -45,12 +50,14 @@ print(f"as_of = {as_of}  fallback = {sla.fallback_replay.total_seconds()} replay
 
 # COMMAND ----------
 
-(
-    stuck_orders(spark.table(state_table), as_of, sla.fallback_replay, sla.compression_factor)
-    .write.mode("overwrite")
-    .option("overwriteSchema", "true")
-    .saveAsTable(target_table)
-)
+state = spark.table(state_table)
+for build, table in ((stuck_orders, stuck_table), (sla_breaches, breaches_table)):
+    (
+        build(state, as_of, sla.fallback_replay, sla.compression_factor)
+        .write.mode("overwrite")
+        .option("overwriteSchema", "true")
+        .saveAsTable(table)
+    )
 
 # COMMAND ----------
 
@@ -67,6 +74,31 @@ display(
                MIN(as_of)                               AS as_of,
                ROUND(PERCENTILE(overdue_hours, 0.5), 1) AS median_overdue_hours,
                MAX(overdue_hours)                       AS max_overdue_hours
-        FROM {target_table}
+        FROM {stuck_table}
     """)
 )
+
+# COMMAND ----------
+
+display(
+    spark.sql(f"""
+        SELECT breach_status,
+               COUNT(*)                                AS breaches,
+               ROUND(PERCENTILE(waited_hours, 0.5), 1) AS median_waited_hours,
+               ROUND(PERCENTILE(waited_hours, 0.95), 1) AS p95_waited_hours,
+               MAX(waited_hours)                       AS max_waited_hours
+        FROM {breaches_table}
+        GROUP BY breach_status
+        ORDER BY breach_status
+    """)
+)
+
+# COMMAND ----------
+
+# Consistency check: the open breaches must be exactly the stuck orders.
+mismatch = spark.sql(f"""
+    (SELECT order_id FROM {breaches_table} WHERE breach_status = 'open' EXCEPT SELECT order_id FROM {stuck_table})
+    UNION ALL
+    (SELECT order_id FROM {stuck_table} EXCEPT SELECT order_id FROM {breaches_table} WHERE breach_status = 'open')
+""").count()
+assert mismatch == 0, f"{mismatch} orders differ between open breaches and stuck_orders"

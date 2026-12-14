@@ -17,7 +17,8 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The end-to-end test runs the whole pipeline twice on 5,000 orders in local Spark, so allow a few minutes.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 

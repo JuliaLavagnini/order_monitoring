@@ -25,6 +25,8 @@ def spark(tmp_path_factory):
         .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
         .config("spark.sql.warehouse.dir", str(tmp_path_factory.mktemp("warehouse")))
         .config("spark.sql.shuffle.partitions", "1")  # tiny data: avoid 200 empty tasks
+        # Delta reads its transaction log in 50 tasks by default; on tiny local tables that overhead dominates.
+        .config("spark.databricks.delta.snapshotPartitions", "1")
         .config("spark.ui.enabled", "false")
         .config("spark.sql.session.timeZone", "UTC")
     )

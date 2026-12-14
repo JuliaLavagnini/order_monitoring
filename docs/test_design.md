@@ -34,7 +34,7 @@ Run A is useful in its own right too. Its output is the list of orders that got 
 
 Event IDs are a UUID5 of `order_id` and `event_type`, so the same event gets the same ID in both runs. Without that, I couldn't match rows between A and B.
 
-Whether an order is stuck depends on what time it is. Both runs are evaluated at a fixed point on the replay clock (the last event time in the replay, set in config) and never at the wall clock time, otherwise the result would change depending on when I ran the test.
+Whether an order is stuck depends on what time it is. Both runs are evaluated at a fixed point on the replay clock (the time of the last event in the replay, which faults never change) and never at the wall clock time, otherwise the result would change depending on when I ran the test.
 
 Each order gets at most one fault. If an order were both late and missing its payment, working out the expected output would mean reasoning about how two faults interact, and a failing test would be hard to read. With one fault per order, each fault has one expected effect.
 
@@ -56,7 +56,11 @@ Every check is exact. A single extra flag or a single missed fault fails the tes
 
 ## Where it runs
 
-The test runs locally with PySpark and Delta on a sample of a few thousand orders, so it finishes in minutes. It is separate from the unit tests, which use a small hand-made set of orders to check one transformation at a time. The run on the full dataset is separate as well.
+The test is `tests/test_end_to_end.py`. It runs in CI on every push, with local PySpark and Delta, on a sample of 5,000 orders.
+
+It uses the real replayer code to build both runs and the same pipeline functions the Databricks notebooks call. Two things are simulated, because CI has no SQL Server or Databricks. A row's arrival time is the time the replayer would send it, and the rows are cut into 8 landing files by arrival time, the way the exporter cuts them by watermark. Each file then goes through bronze, silver and `order_state` as one incremental run, so late events really do arrive in a later run than the rest of their order. Gold is evaluated once at the end.
+
+The parts the test simulates were checked separately: the same 5,000-order faulted run went through the real SQL Server, the exporter and Auto Loader in Databricks, and every layer matched the expected counts.
 
 ## What it doesn't cover
 
@@ -68,13 +72,15 @@ Combinations of faults on the same order are excluded on purpose, as explained a
 
 ## Results
 
-These will come from a real run. Until then they are placeholders.
+From the test run on 2026-12-14: 5,000 orders, seed 42, evaluated at the end of the replay. These are for the 5,000-order sample, not the full dataset.
 
 | | Count |
 |---|---|
-| Orders replayed | [N] |
-| Duplicates injected / caught | [N] / [N] |
-| Late events injected / handled | [N] / [N] |
-| Missing payments injected / flagged | [N] / [N] |
-| Missing shipments injected / flagged | [N] / [N] |
-| Genuinely stuck orders found in the baseline | [N] |
+| Orders replayed | 5,000 |
+| Duplicates injected / caught | 100 / 100 |
+| Late events injected / handled | 100 / 100 |
+| Missing payments injected / flagged | 50 / 50 |
+| Missing shipments injected / flagged as stuck | 50 / 50 |
+| Genuinely stuck orders found in the baseline | 80 |
+
+Every assertion above passed exactly. Bronze received 19,720 rows in the faulted run against 19,770 in the baseline, and silver kept 19,620 events, which is the baseline minus the 150 events the replayer dropped on purpose.
