@@ -122,7 +122,8 @@ print(orders.loc[orders_without_items, "order_status"].value_counts().to_string(
 print(f"orders with >1 item: {(per_order['n_items'] > 1).sum():,}")
 print(f"orders with >1 seller: {(per_order['n_sellers'] > 1).sum():,}")
 print(f"orders with >1 distinct shipping_limit_date: {(per_order['n_limits'] > 1).sum():,}")
-spread = per_order.loc[per_order["n_limits"] > 1, "last_limit"] - per_order.loc[per_order["n_limits"] > 1, "first_limit"]
+several_limits = per_order[per_order["n_limits"] > 1]
+spread = several_limits["last_limit"] - several_limits["first_limit"]
 if len(spread):
     print("spread between earliest and latest limit, where they differ:")
     print(spread.describe().to_string())
@@ -140,7 +141,8 @@ o = orders.merge(per_order[["first_limit"]], left_on="order_id", right_index=Tru
 approved_to_limit = o["first_limit"] - o["order_approved_at"]
 print("time from approval to earliest shipping limit:")
 print(approved_to_limit.describe().to_string())
-print(f"limit earlier than approval (deadline already passed when paid): {(approved_to_limit < pd.Timedelta(0)).sum():,}")
+limit_before_approval = (approved_to_limit < pd.Timedelta(0)).sum()
+print(f"limit earlier than approval (deadline already passed when paid): {limit_before_approval:,}")
 
 shipped = o["order_delivered_carrier_date"].notna() & o["first_limit"].notna()
 late = shipped & (o["order_delivered_carrier_date"] > o["first_limit"])
@@ -180,7 +182,8 @@ print(f"orders with >1 payment row: {(payments.groupby('order_id').size() > 1).s
 item_total = items.groupby("order_id")[["price", "freight_value"]].sum().sum(axis=1)
 diff = (pay_per_order - item_total).dropna().abs()
 print(f"orders where payment total differs from items+freight by more than 1.00: {(diff > 1).sum():,}")
-print(f"orders whose customer_id is missing from customers: {(~orders['customer_id'].isin(customers['customer_id'])).sum():,}")
+unknown_customers = (~orders["customer_id"].isin(customers["customer_id"])).sum()
+print(f"orders whose customer_id is missing from customers: {unknown_customers:,}")
 print("orders by customer_state (top 5):")
 print(orders.merge(customers, on="customer_id")["customer_state"].value_counts().head().to_string())
 

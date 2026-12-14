@@ -1,0 +1,4 @@
+# What CI installs: runtime plus test and lint tools. Kept small so CI stays fast.
+-r requirements.txt
+pytest==9.2.0
+ruff==0.17.7
