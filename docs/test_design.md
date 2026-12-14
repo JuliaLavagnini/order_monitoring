@@ -11,7 +11,7 @@ The replayer adds these on top of the real Olist events, at rates set in config.
 | Duplicate | Sends an event a second time with the same `event_id` | Keep one copy in silver |
 | Late | Holds an event back and sends it after later events for the same order | Order the order's history by event time, not arrival time, so the final state is the same as if it had arrived on time |
 | Missing payment | Drops `PAYMENT_COMPLETED`, so `SHIPPED` arrives with no payment | Flag the order as `SHIPPED_WITHOUT_PAYMENT` |
-| Missing shipment | Drops `SHIPPED` from a paid order | Flag the order as stuck once the seller's deadline has passed |
+| Missing shipment | Drops `SHIPPED` and `DELIVERED` from a paid order, so nothing arrives after the payment | Flag the order as stuck once the seller's deadline has passed |
 
 The pipeline never reads the `is_injected_fault` column. It's there for the test and for debugging, and the pipeline has to work without it.
 
@@ -38,7 +38,9 @@ Whether an order is stuck depends on what time it is. Both runs are evaluated at
 
 Each order gets at most one fault. If an order were both late and missing its payment, working out the expected output would mean reasoning about how two faults interact, and a failing test would be hard to read. With one fault per order, each fault has one expected effect.
 
-Missing faults only drop `PAYMENT_COMPLETED` or `SHIPPED`, because those are the two events where the expected effect is clear.
+Missing faults only target payment and shipment, because those are the two places where the expected effect is clear. A missing shipment also drops `DELIVERED`. If it didn't, the order would be delivered with no shipment, which is a different anomaly with a different expected result.
+
+Faults are injected after the real events are placed on the replay clock, and they never change an event's `event_time`, only when the replayer sends it. A duplicate is sent between 0.5 and 5 replay seconds after the original. A late event is sent between 30 and 300 replay seconds after the last event of its order. So every event that exists in both runs has exactly the same ID and the same `event_time` in A and in B.
 
 ## What the test asserts
 
@@ -46,7 +48,7 @@ Every check is exact. A single extra flag or a single missed fault fails the tes
 
 | Fault | Assertion |
 |---|---|
-| Duplicate | Bronze row count in B equals bronze in A plus the number of duplicates in the manifest, and silver `order_events` in B equals A row for row by `event_id` |
+| Duplicate | Bronze row count in B equals bronze in A plus the duplicates in the manifest minus the events the manifest says were dropped, and silver `order_events` in B equals A row for row by `event_id` for every order without a missing fault |
 | Late | Every late-faulted order has the same final `order_state` in B as in A, and none of them is in B's SLA breaches unless it is also in A's |
 | Missing payment | The orders flagged `SHIPPED_WITHOUT_PAYMENT` in B but not in A are exactly the manifest's missing-payment orders |
 | Missing shipment | The orders in `stuck_orders` in B but not in A are exactly the manifest's missing-shipment orders whose deadline has passed by the evaluation time |

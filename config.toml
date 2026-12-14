@@ -19,3 +19,18 @@ tick_seconds = 1.0
 
 # Rows per INSERT round trip.
 batch_size = 1000
+
+[faults]
+# Share of replayed orders that get each fault. Each order gets at most one fault.
+# `python -m replayer --no-faults` sets them all to 0 (the baseline run).
+duplicate_rate = 0.02
+late_rate = 0.02
+missing_payment_rate = 0.01
+missing_shipment_rate = 0.01
+
+# Delays on the replay clock, in seconds, drawn uniformly from [min, max].
+# Duplicate: how long after the original the copy is re-sent (at-least-once redelivery is usually quick).
+duplicate_delay_seconds = [0.5, 5.0]
+# Late: how long after the order's LAST event the held-back event finally arrives.
+# 30 to 300 replay seconds is roughly 1.4 to 14 days of source time at x4000.
+late_delay_seconds = [30.0, 300.0]

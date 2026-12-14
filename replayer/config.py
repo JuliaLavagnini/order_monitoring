@@ -21,6 +21,22 @@ class ReplayConfig:
 
 
 @dataclass(frozen=True)
+class FaultConfig:
+    duplicate_rate: float = 0.0
+    late_rate: float = 0.0
+    missing_payment_rate: float = 0.0
+    missing_shipment_rate: float = 0.0
+    duplicate_delay_seconds: tuple[float, float] = (0.5, 5.0)
+    late_delay_seconds: tuple[float, float] = (30.0, 300.0)
+
+    def without_faults(self) -> "FaultConfig":
+        """Same delays, every rate 0: the baseline run."""
+        return FaultConfig(
+            duplicate_delay_seconds=self.duplicate_delay_seconds, late_delay_seconds=self.late_delay_seconds
+        )
+
+
+@dataclass(frozen=True)
 class DbSettings:
     server: str
     database: str
@@ -50,6 +66,19 @@ def load_replay_config(path: Path = PROJECT_ROOT / "config.toml") -> ReplayConfi
         compression_factor=float(replay["compression_factor"]),
         tick_seconds=float(replay["tick_seconds"]),
         batch_size=int(replay["batch_size"]),
+    )
+
+
+def load_fault_config(path: Path = PROJECT_ROOT / "config.toml") -> FaultConfig:
+    with path.open("rb") as f:
+        raw = tomllib.load(f)["faults"]
+    rates = {k: float(raw[k]) for k in ("duplicate_rate", "late_rate", "missing_payment_rate", "missing_shipment_rate")}
+    if any(r < 0 for r in rates.values()) or sum(rates.values()) > 1:
+        raise SystemExit("fault rates must be >= 0 and add up to at most 1 (one fault per order)")
+    dup_min, dup_max = (float(x) for x in raw["duplicate_delay_seconds"])
+    late_min, late_max = (float(x) for x in raw["late_delay_seconds"])
+    return FaultConfig(
+        **rates, duplicate_delay_seconds=(dup_min, dup_max), late_delay_seconds=(late_min, late_max)
     )
 
 

@@ -8,11 +8,19 @@ import pyodbc
 
 from replayer.config import DbSettings
 
-INSERT_SQL = """
-INSERT INTO dbo.order_events
-    (event_id, order_id, event_type, source_event_time, event_time, shipping_deadline, customer_state, order_value)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-"""
+COLUMNS = [
+    "event_id",
+    "order_id",
+    "event_type",
+    "source_event_time",
+    "event_time",
+    "shipping_deadline",
+    "customer_state",
+    "order_value",
+    "is_injected_fault",
+    "fault_type",
+]
+INSERT_SQL = f"INSERT INTO dbo.order_events ({', '.join(COLUMNS)}) VALUES ({', '.join('?' * len(COLUMNS))})"
 # inserted_at is NOT sent: the database fills it (DEFAULT SYSUTCDATETIME()), so it records when the row
 # actually arrived. That is what ADF's watermark needs, and the replayer can't fake it.
 
@@ -33,20 +41,14 @@ def _value(v: object) -> object:
 
 
 def to_rows(events: pd.DataFrame) -> list[Row]:
-    columns = [
-        "event_id",
-        "order_id",
-        "event_type",
-        "source_event_time",
-        "event_time",
-        "shipping_deadline",
-        "customer_state",
-        "order_value",
-    ]
     return [
         (str(r[0]), *(_value(v) for v in r[1:]))  # UUID as text; SQL Server converts it to UNIQUEIDENTIFIER
-        for r in events[columns].itertuples(index=False, name=None)
+        for r in events[COLUMNS].itertuples(index=False, name=None)
     ]
+
+
+def count_rows(conn: pyodbc.Connection) -> int:
+    return conn.cursor().execute("SELECT COUNT_BIG(*) FROM dbo.order_events;").fetchval()
 
 
 def _chunks(rows: list[Row], size: int) -> Iterator[list[Row]]:
