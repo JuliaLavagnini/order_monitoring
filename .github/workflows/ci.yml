@@ -34,5 +34,10 @@ jobs:
       - name: Lint
         run: ruff check .
 
+      # The runner ships Java 17 for local Spark; print it so a version problem is obvious in the log.
+      - name: Java version
+        run: java -version
+
+      # -rs lists skipped tests, so a Spark test quietly skipping in CI would be visible.
       - name: Unit tests
-        run: pytest -q
+        run: pytest -q -rs

@@ -1,4 +1,9 @@
-# What CI installs: runtime plus test and lint tools. Kept small so CI stays fast.
+# What CI installs: runtime plus test and lint tools.
 -r requirements.txt
 pytest==9.2.0
 ruff==0.17.7
+
+# Spark transformation tests (need Java 17+; the CI runner has it, on a laptop they skip without it).
+# delta-spark pulls in a matching pyspark. Re-check against the Databricks serverless Spark version.
+delta-spark==4.5.0
+pyspark==4.3.0

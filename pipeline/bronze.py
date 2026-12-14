@@ -13,6 +13,4 @@ def with_ingest_metadata(df: DataFrame) -> DataFrame:
 
     _metadata is a hidden column every file-based source provides (Spark 3.3+, Auto Loader included).
     """
-    return df.withColumn("_ingested_at", F.current_timestamp()).withColumn(
-        "_source_file", F.col("_metadata.file_path")
-    )
+    return df.withColumn("_ingested_at", F.current_timestamp()).withColumn("_source_file", F.col("_metadata.file_path"))
