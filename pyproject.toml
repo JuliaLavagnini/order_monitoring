@@ -13,3 +13,4 @@ select = ["E", "F", "I", "UP", "B"]
 # Databricks notebooks: `spark` and `display` are globals Databricks provides at run time,
 # and `# MAGIC` markdown lines are prose, not code.
 "notebooks/00_connectivity_check.py" = ["F821", "E501"]
+"databricks/*.py" = ["F821"]
