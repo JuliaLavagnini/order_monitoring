@@ -19,7 +19,7 @@ BEGIN
         shipping_deadline  DATETIME2(3)     NULL,       -- earliest shipping_limit_date, compressed; NULL for orders without items
 
         -- When the row reached the database. ADF's incremental copy uses this as its watermark.
-        inserted_at        DATETIME2(7)     NOT NULL
+        inserted_at        DATETIME2(6)     NOT NULL
             CONSTRAINT DF_order_events_inserted_at DEFAULT SYSUTCDATETIME(),
 
         -- Test and debugging aid only. The pipeline must never read these two columns.

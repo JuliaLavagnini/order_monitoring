@@ -34,3 +34,11 @@ duplicate_delay_seconds = [0.5, 5.0]
 # Late: how long after the order's LAST event the held-back event finally arrives.
 # 30 to 300 replay seconds is roughly 1.4 to 14 days of source time at x4000.
 late_delay_seconds = [30.0, 300.0]
+
+[export]
+# Local stand-in for ADF: where the Parquet files go before they are uploaded to the Databricks volume.
+landing_dir = "output/landing/order_events"
+# Don't export rows inserted in the last few seconds. A transaction that is still open can hold a row
+# whose inserted_at is earlier than rows already committed; exporting past it would move the watermark
+# beyond that row and it would never be exported. Waiting a few seconds lets such rows commit first.
+settle_seconds = 5

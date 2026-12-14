@@ -32,11 +32,12 @@ You need Python 3.11 or newer and Docker.
 1. Install the dependencies with `pip install -r requirements-dev.txt`, ideally in a virtual environment.
 2. Copy `.env.example` to `.env` and set `MSSQL_SA_PASSWORD` to a strong password of your own.
 3. Start SQL Server with `docker compose up -d`.
-4. Create the database and the events table:
+4. Create the database, the events table and the export watermark table:
 
    ```
    docker exec order-monitoring-sql sh -c '/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -i /sql/001_create_database.sql'
    docker exec order-monitoring-sql sh -c '/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -d order_monitoring -i /sql/002_create_order_events.sql'
+   docker exec order-monitoring-sql sh -c '/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -d order_monitoring -i /sql/003_create_export_watermark.sql'
    ```
 
 5. Replay a sample of 1,000 orders into the table:
@@ -46,3 +47,11 @@ You need Python 3.11 or newer and Docker.
    ```
 
    `--mode paced` sends each event when the compressed replay clock reaches it, which is the version that behaves like a live stream. Settings such as the compression factor are in `config.toml`.
+
+6. Export the new rows to a Parquet file in `output/landing/order_events/`:
+
+   ```
+   python -m exporter
+   ```
+
+   Each run exports only the rows inserted since the last run, using a watermark stored in the database. This is the same pattern Azure Data Factory will run in the cloud version. With a paced replay, `python -m exporter --every 60` exports once a minute.
