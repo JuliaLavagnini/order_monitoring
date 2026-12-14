@@ -10,7 +10,7 @@ The replayer adds these on top of the real Olist events, at rates set in config.
 |---|---|---|
 | Duplicate | Sends an event a second time with the same `event_id` | Keep one copy in silver |
 | Late | Holds an event back and sends it after later events for the same order | Order the order's history by event time, not arrival time, so the final state is the same as if it had arrived on time |
-| Missing payment | Drops `PAYMENT_COMPLETED`, so `SHIPPED` arrives with no payment | Flag the order as `SHIPPED_WITHOUT_PAYMENT` |
+| Missing payment | Drops `PAYMENT_COMPLETED`, so `SHIPPED` arrives with no payment | Flag the order as `shipped_without_payment` |
 | Missing shipment | Drops `SHIPPED` and `DELIVERED` from a paid order, so nothing arrives after the payment | Flag the order as stuck once the seller's deadline has passed |
 
 The pipeline never reads the `is_injected_fault` column. It's there for the test and for debugging, and the pipeline has to work without it.
@@ -50,7 +50,7 @@ Every check is exact. A single extra flag or a single missed fault fails the tes
 |---|---|
 | Duplicate | Bronze row count in B equals bronze in A plus the duplicates in the manifest minus the events the manifest says were dropped, and silver `order_events` in B equals A row for row by `event_id` for every order without a missing fault |
 | Late | Every late-faulted order has the same final `order_state` in B as in A, and none of them is in B's SLA breaches unless it is also in A's |
-| Missing payment | The orders flagged `SHIPPED_WITHOUT_PAYMENT` in B but not in A are exactly the manifest's missing-payment orders |
+| Missing payment | The orders flagged `shipped_without_payment` in B but not in A are exactly the manifest's missing-payment orders |
 | Missing shipment | The orders in `stuck_orders` in B but not in A are exactly the manifest's missing-shipment orders whose deadline has passed by the evaluation time |
 | Everything else | Silver and gold are identical between A and B for every order without a fault |
 

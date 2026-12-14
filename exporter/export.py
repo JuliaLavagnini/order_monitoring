@@ -9,13 +9,20 @@ If the process dies between 3 and 4, the next run exports the same rows again. T
 delivery: nothing is lost, and the copies share event_ids, so silver's dedup removes them.
 """
 
+from __future__ import annotations
+
 import os
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-import pyodbc
+
+if TYPE_CHECKING:
+    # Only needed for type hints. Importing pyodbc for real needs the system ODBC library, which a
+    # machine running only the unit tests (CI, a container) may not have.
+    import pyodbc
 
 JOB_NAME = "order_events"
 
