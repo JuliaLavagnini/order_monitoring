@@ -36,6 +36,14 @@ target_table = f"{catalog}.bronze.order_events_raw"
 # All source timestamps are UTC; make Spark display and compute them in UTC too.
 spark.conf.set("spark.sql.session.timeZone", "UTC")
 
+# Auto Loader treats a missing folder like an empty one and loads 0 rows without complaining.
+# A missing folder is a setup mistake (wrong path, file uploaded elsewhere), so fail loudly instead.
+# An empty folder is fine: it just means nothing new has arrived.
+try:
+    dbutils.fs.ls(landing_path)
+except Exception as e:
+    raise FileNotFoundError(f"Landing folder {landing_path} does not exist. Upload files there first.") from e
+
 # COMMAND ----------
 
 raw = (
