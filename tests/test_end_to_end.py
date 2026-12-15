@@ -96,12 +96,12 @@ def write_landing_files(arrived: pd.DataFrame, landing: Path) -> list[Path]:
 
 def run_pipeline(spark, files: list[Path], prefix: str, as_of: datetime) -> dict[str, str]:
     from pipeline.bronze import with_ingest_metadata
-    from pipeline.gold import sla_breaches, stuck_orders
+    from pipeline.gold import order_anomalies, sla_breaches, stuck_orders
     from pipeline.order_state import build_order_state, refresh_order_state
     from pipeline.schemas import LANDING_EVENTS
     from pipeline.silver import ensure_table, merge_new_events
 
-    names = ("bronze", "silver_events", "order_state", "stuck_orders", "sla_breaches")
+    names = ("bronze", "silver_events", "order_state", "stuck_orders", "sla_breaches", "order_anomalies")
     tables = {name: f"{prefix}_{name}" for name in names}
     for t in tables.values():
         spark.sql(f"DROP TABLE IF EXISTS {t}")
@@ -117,7 +117,11 @@ def run_pipeline(spark, files: list[Path], prefix: str, as_of: datetime) -> dict
 
     sla = load_sla_config()
     state = spark.table(tables["order_state"])
-    for build, name in ((stuck_orders, "stuck_orders"), (sla_breaches, "sla_breaches")):
+    for build, name in (
+        (stuck_orders, "stuck_orders"),
+        (sla_breaches, "sla_breaches"),
+        (order_anomalies, "order_anomalies"),
+    ):
         (
             build(state, as_of, sla.fallback_replay, sla.compression_factor)
             .write.format("delta")
@@ -252,6 +256,22 @@ def test_open_breaches_are_exactly_the_stuck_orders(spark, runs):
         assert open_ids == set(by_key(spark, runs[run]["stuck_orders"], "order_id"))
 
 
+def anomaly_rows(spark, table: str) -> set[tuple[str, str]]:
+    return {(r["order_id"], r["anomaly_type"]) for r in spark.table(table).select("order_id", "anomaly_type").collect()}
+
+
+def test_order_anomalies_differ_only_on_orders_with_a_missing_event(spark, runs):
+    """Duplicates and late events add no anomaly. Every anomaly of run A (the real ones) is found in run B,
+    and everything B adds is on an order whose event the replayer dropped."""
+    m = runs["manifest"]
+    a = anomaly_rows(spark, runs["a"]["order_anomalies"])
+    b = anomaly_rows(spark, runs["b"]["order_anomalies"])
+    missing = orders_with(m, "MISSING_PAYMENT") | orders_with(m, "MISSING_SHIPMENT")
+    assert {r for r in b if r[0] not in missing} == {r for r in a if r[0] not in missing}
+    assert {o for o, _ in b - a} <= missing
+    assert ({(o, "shipped_without_payment") for o in orders_with(m, "MISSING_PAYMENT")}) <= b
+
+
 def test_print_results(spark, runs):
     """Not an assertion: the numbers for test_design.md and the README. Run with -s to see them."""
     m = runs["manifest"]
@@ -269,3 +289,11 @@ def test_print_results(spark, runs):
         f"\nstuck A (genuinely stuck in the sample) {count('a', 'stuck_orders')}, B {count('b', 'stuck_orders')}"
         f"\nsla breaches A {count('a', 'sla_breaches')}, B {count('b', 'sla_breaches')}"
     )
+    # Real anomalies = run A, which has no faults. Olist's own order_status is used only here, as an outside
+    # check on what the pipeline called stuck; the pipeline never sees it.
+    for run in ("a", "b"):
+        by_type = spark.table(runs[run]["order_anomalies"]).groupBy("anomaly_type").count().collect()
+        print(f"order_anomalies {run.upper()}: " + ", ".join(f"{r[0]} {r[1]}" for r in sorted(by_type)))
+    status = olist.load(load_replay_config().dataset_dir).orders.set_index("order_id")["order_status"]
+    stuck_a = [r["order_id"] for r in spark.table(runs["a"]["stuck_orders"]).select("order_id").collect()]
+    print(f"Olist order_status of the stuck orders in A: {status.loc[stuck_a].value_counts().to_dict()}")

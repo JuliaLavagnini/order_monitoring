@@ -97,3 +97,39 @@ def sla_breaches(
             F.col("_as_of").alias("as_of"),
         )
     )
+
+
+ANOMALY_FLAGS = ("shipped_without_payment", "delivered_without_shipment", "events_out_of_order")
+
+
+def order_anomalies(
+    order_state: DataFrame, as_of: datetime, fallback_replay: timedelta, compression_factor: float
+) -> DataFrame:
+    """One row per (order, anomaly): stuck at as_of, plus the three flags from order_state.
+
+    Long format so an order with two problems appears twice and a count per anomaly_type is a plain GROUP BY.
+    The pipeline can't tell a real anomaly from an injected fault (it never reads is_injected_fault), so this
+    table holds both. The "real anomalies" number comes from running it on the baseline replay, where there
+    are no faults; the end-to-end test proves the faulted run adds exactly the injected ones.
+
+    Only "stuck" is point in time. The flags are as order_state recorded them from every event loaded, which
+    is the same thing when as_of is the latest event time (the default in the notebook).
+    """
+    stuck = stuck_orders(order_state, as_of, fallback_replay, compression_factor).select(
+        "order_id", F.lit("stuck").alias("anomaly_type")
+    )
+    flagged = [
+        order_state.filter(F.col(flag)).select("order_id", F.lit(flag).alias("anomaly_type")) for flag in ANOMALY_FLAGS
+    ]
+    found = stuck
+    for f in flagged:
+        found = found.unionByName(f)
+    return found.join(order_state, "order_id").select(
+        "order_id",
+        "anomaly_type",
+        "status",
+        "customer_state",
+        "order_value",
+        "last_event_time",
+        F.lit(as_of).cast("timestamp").alias("as_of"),
+    )

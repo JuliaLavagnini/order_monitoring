@@ -53,6 +53,7 @@ Every check is exact. A single extra flag or a single missed fault fails the tes
 | Missing payment | The orders flagged `shipped_without_payment` in B but not in A are exactly the manifest's missing-payment orders |
 | Missing shipment | The orders in `stuck_orders` in B but not in A are exactly the manifest's missing-shipment orders whose deadline has passed by the evaluation time |
 | Everything else | Silver and gold are identical between A and B for every order without a fault |
+| Anomalies | Every anomaly in `gold.order_anomalies` for A is also in B, and everything B adds is on an order with a missing event |
 
 ## Where it runs
 
@@ -84,3 +85,7 @@ From the test run on 2026-12-14: 5,000 orders, seed 42, evaluated at the end of 
 | Genuinely stuck orders found in the baseline | 80 |
 
 Every assertion above passed exactly. Bronze received 19,720 rows in the faulted run against 19,770 in the baseline, and silver kept 19,620 events, which is the baseline minus the 150 events the replayer dropped on purpose.
+
+The pipeline can't tell an injected fault from a real problem, and it shouldn't be able to. So the real anomalies come from run A, which has no faults. In the sample, `gold.order_anomalies` for A has 80 stuck orders and 63 orders whose timestamps are out of order (for example a carrier date before the payment approval). Run B has the same 143 plus the 50 orders flagged as shipped without payment and the 50 extra stuck orders, all of them injected.
+
+As an outside check I compared the 80 stuck orders with the `order_status` Olist itself gives them, which the pipeline never sees. None of them is marked as shipped or delivered: 25 are unavailable, 24 canceled, 19 invoiced and 12 processing.

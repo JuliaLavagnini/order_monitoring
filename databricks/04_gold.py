@@ -1,11 +1,14 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # Gold: `gold.stuck_orders` and `gold.sla_breaches`
+# MAGIC # Gold: `gold.stuck_orders`, `gold.sla_breaches` and `gold.order_anomalies`
 # MAGIC
 # MAGIC `stuck_orders`: paid orders not shipped by their deadline. `sla_breaches`: every missed deadline, open
-# MAGIC (the same orders as stuck_orders) or closed (handed over late), with how long it waited.
+# MAGIC (the same orders as stuck_orders) or closed (handed over late), with how long it waited. `order_anomalies`:
+# MAGIC one row per order and problem (stuck, shipped without payment, delivered without shipment, events out of order).
+# MAGIC The pipeline can't tell injected faults from real problems, so on a faulted run this table holds both.
 # MAGIC
-# MAGIC Both are snapshots as of one moment on the replay clock (`as_of`), rebuilt in full and overwritten every run.
+# MAGIC All three are snapshots as of one moment on the replay clock (`as_of`), rebuilt in full and overwritten
+# MAGIC every run.
 # MAGIC They are computed in one notebook so they always share the same `as_of` and agree with each other.
 # MAGIC Overwriting is idempotent, and it has to be a full rebuild: an order becomes stuck when the clock passes
 # MAGIC its deadline, without any new event arriving.
@@ -24,7 +27,7 @@ if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
 from pipeline.config import load_sla_config  # noqa: E402
-from pipeline.gold import sla_breaches, stuck_orders  # noqa: E402
+from pipeline.gold import order_anomalies, sla_breaches, stuck_orders  # noqa: E402
 
 # COMMAND ----------
 
@@ -36,6 +39,7 @@ events_table = f"{catalog}.silver.order_events"
 state_table = f"{catalog}.silver.order_state"
 stuck_table = f"{catalog}.gold.stuck_orders"
 breaches_table = f"{catalog}.gold.sla_breaches"
+anomalies_table = f"{catalog}.gold.order_anomalies"
 
 spark.conf.set("spark.sql.session.timeZone", "UTC")
 
@@ -51,7 +55,11 @@ print(f"as_of = {as_of}  fallback = {sla.fallback_replay.total_seconds()} replay
 # COMMAND ----------
 
 state = spark.table(state_table)
-for build, table in ((stuck_orders, stuck_table), (sla_breaches, breaches_table)):
+for build, table in (
+    (stuck_orders, stuck_table),
+    (sla_breaches, breaches_table),
+    (order_anomalies, anomalies_table),
+):
     (
         build(state, as_of, sla.fallback_replay, sla.compression_factor)
         .write.mode("overwrite")
@@ -102,3 +110,24 @@ mismatch = spark.sql(f"""
     (SELECT order_id FROM {stuck_table} EXCEPT SELECT order_id FROM {breaches_table} WHERE breach_status = 'open')
 """).count()
 assert mismatch == 0, f"{mismatch} orders differ between open breaches and stuck_orders"
+
+# COMMAND ----------
+
+display(
+    spark.sql(f"""
+        SELECT anomaly_type, COUNT(*) AS orders
+        FROM {anomalies_table}
+        GROUP BY anomaly_type
+        ORDER BY anomaly_type
+    """)
+)
+
+# COMMAND ----------
+
+# Consistency check: the "stuck" anomalies must be exactly the stuck orders.
+mismatch = spark.sql(f"""
+    (SELECT order_id FROM {anomalies_table} WHERE anomaly_type = 'stuck' EXCEPT SELECT order_id FROM {stuck_table})
+    UNION ALL
+    (SELECT order_id FROM {stuck_table} EXCEPT SELECT order_id FROM {anomalies_table} WHERE anomaly_type = 'stuck')
+""").count()
+assert mismatch == 0, f"{mismatch} orders differ between stuck anomalies and stuck_orders"
