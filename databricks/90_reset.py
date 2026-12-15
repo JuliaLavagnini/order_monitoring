@@ -33,11 +33,11 @@ folders = [
     f"/Volumes/{catalog}/order_monitoring/landing/order_events",
 ]
 
+# The check is in the same cell as the deletes on purpose. A guard in an earlier cell only stops "Run all";
+# running a later cell on its own would skip it.
 if dbutils.widgets.get("confirm").strip() != "reset":
     # exit() replaces the cell's output, so the list goes in the exit message rather than in print().
     dbutils.notebook.exit("Nothing done (confirm is not 'reset'). This would delete: " + ", ".join(tables + folders))
-
-# COMMAND ----------
 
 for t in tables:
     spark.sql(f"DROP TABLE IF EXISTS {t}")
