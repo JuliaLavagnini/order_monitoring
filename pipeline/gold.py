@@ -133,3 +133,99 @@ def order_anomalies(
         "last_event_time",
         F.lit(as_of).cast("timestamp").alias("as_of"),
     )
+
+
+def order_metrics(
+    order_state: DataFrame,
+    as_of: datetime,
+    window: timedelta,
+    fallback_replay: timedelta,
+    compression_factor: float,
+) -> DataFrame:
+    """One row per fixed window on the replay clock, from the first order up to as_of.
+
+    Flow counts: orders created, paid, shipped and delivered with that event inside [window_start, window_end).
+    Backlog at the window's end (at as_of for the last, unfinished window): paid orders still waiting to be
+    handed over, and how many of them were past their deadline (stuck). The last window's backlog is taken
+    at as_of, so its stuck count equals gold.stuck_orders. No percentage of the backlog: orders that never
+    ship stay stuck for good, so it only climbs and says nothing about the window itself.
+    Late rate for the orders PAID in the window, judged at as_of: paid_late counts those that missed their
+    deadline (handed over after it, or still waiting with it passed; the same rule as gold.sla_breaches).
+    pct_paid_late divides by the orders whose outcome is known at as_of (handed over, or deadline passed),
+    (paid_decided), so recent orders that can still make it don't make the rate look better than it is.
+    Keeping both counts lets Power BI work out the rate over several windows.
+    p95_pay_to_ship_hours: for orders shipped in the window, payment to shipment in source hours. Orders
+    shipped before they were paid (an Olist anomaly, see events_out_of_order) are left out: a negative
+    wait isn't a wait.
+
+    Built from order_state, not from events, so duplicates and late events can't change it.
+    Every order is compared with every window (a cross join). Fine here: a full replay has about
+    20 windows and 100k orders. With thousands of windows it would need a different approach.
+    """
+    at = F.lit(as_of).cast("timestamp")
+    size = int(window.total_seconds())
+
+    def floor_to_window(ts):
+        return (F.floor(F.unix_seconds(ts) / size) * size).cast("bigint")
+
+    # Window starts aligned to multiples of the width since the epoch, the same as F.window() would use.
+    windows = (
+        order_state.agg(F.min("created_at").alias("_first"))
+        .select(
+            F.explode(
+                F.sequence(floor_to_window(F.coalesce("_first", at)), floor_to_window(at), F.lit(size).cast("bigint"))
+            ).alias("_start_s")
+        )
+        .select(
+            F.timestamp_seconds("_start_s").alias("window_start"),
+            F.timestamp_seconds(F.col("_start_s") + size).alias("window_end"),
+        )
+    )
+
+    snap = F.least(F.col("window_end"), at)  # the moment the snapshot columns describe
+
+    def in_window(col: str):
+        return (F.col(col) >= F.col("window_start")) & (F.col(col) < F.col("window_end")) & (F.col(col) <= at)
+
+    def by_snap(col: str):
+        return F.col(col).isNotNull() & (F.col(col) <= snap)
+
+    def count_if(cond):
+        return F.sum(F.when(cond, 1).otherwise(0))
+
+    waiting = by_snap("paid_at") & ~by_snap("shipped_at") & ~by_snap("delivered_at")
+    stuck = waiting & (F.col("deadline") <= snap)
+    paid_here = in_window("paid_at")
+    handed_over = F.when(F.col("shipped_at") <= at, F.col("shipped_at")).when(
+        F.col("delivered_at") <= at, F.col("delivered_at")
+    )
+    deadline_passed = F.col("deadline") <= at
+    late = paid_here & ((handed_over > F.col("deadline")) | (handed_over.isNull() & deadline_passed))
+    decided = paid_here & (handed_over.isNotNull() | deadline_passed)
+    pay_to_ship_seconds = (F.unix_micros(F.col("shipped_at")) - F.unix_micros(F.col("paid_at"))) / 1_000_000
+    pay_to_ship_hours = F.when(
+        in_window("shipped_at") & (pay_to_ship_seconds >= 0), pay_to_ship_seconds * compression_factor / 3600
+    )  # NULL otherwise, and percentile() skips NULLs
+
+    return (
+        windows.crossJoin(with_effective_deadline(order_state, fallback_replay))
+        .groupBy("window_start", "window_end")
+        .agg(
+            count_if(in_window("created_at")).alias("orders_created"),
+            count_if(in_window("paid_at")).alias("orders_paid"),
+            count_if(in_window("shipped_at")).alias("orders_shipped"),
+            count_if(in_window("delivered_at")).alias("orders_delivered"),
+            count_if(waiting).alias("awaiting_shipment"),
+            count_if(stuck).alias("stuck"),
+            count_if(late).alias("paid_late"),
+            count_if(decided).alias("paid_decided"),
+            F.round(F.percentile(pay_to_ship_hours, 0.95), 1).alias("p95_pay_to_ship_hours"),
+        )
+        .withColumn(
+            "pct_paid_late",
+            F.when(F.col("paid_decided") > 0, F.round(100 * F.col("paid_late") / F.col("paid_decided"), 1)),
+        )
+        .withColumn("snapshot_at", F.least(F.col("window_end"), at))
+        .withColumn("as_of", at)
+        .orderBy("window_start")
+    )

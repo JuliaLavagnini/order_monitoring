@@ -31,3 +31,10 @@ def load_sla_config(path: Path = REPO_ROOT / "config.toml") -> SlaConfig:
         compression_factor=float(raw["replay"]["compression_factor"]),
         fallback_source=timedelta(days=raw["sla"]["fallback_days"]),
     )
+
+
+def load_metrics_window(path: Path = REPO_ROOT / "config.toml") -> timedelta:
+    """Width of a gold.order_metrics window on the replay clock."""
+    with path.open("rb") as f:
+        raw = tomllib.load(f)
+    return timedelta(minutes=raw["metrics"]["window_minutes"])

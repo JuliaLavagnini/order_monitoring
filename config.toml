@@ -48,3 +48,8 @@ settle_seconds = 5
 # time (6 days = the real median approval-to-limit gap). Gold divides it by compression_factor, like every
 # other time, so at x4000 it is 129.6 replay seconds.
 fallback_days = 6
+
+[metrics]
+# Width of each gold.order_metrics window, in REPLAY minutes. At x4000 one 15-minute window covers about
+# 42 days of Olist time, so a full replay (about 4.6 hours) gives about 19 windows.
+window_minutes = 15

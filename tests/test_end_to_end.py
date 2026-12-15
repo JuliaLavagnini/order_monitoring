@@ -16,9 +16,10 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from pyspark.sql import functions as F
 
 from exporter import export
-from pipeline.config import load_sla_config
+from pipeline.config import load_metrics_window, load_sla_config
 from replayer import events, faults, olist
 from replayer.config import load_fault_config, load_replay_config
 
@@ -96,12 +97,20 @@ def write_landing_files(arrived: pd.DataFrame, landing: Path) -> list[Path]:
 
 def run_pipeline(spark, files: list[Path], prefix: str, as_of: datetime) -> dict[str, str]:
     from pipeline.bronze import with_ingest_metadata
-    from pipeline.gold import order_anomalies, sla_breaches, stuck_orders
+    from pipeline.gold import order_anomalies, order_metrics, sla_breaches, stuck_orders
     from pipeline.order_state import build_order_state, refresh_order_state
     from pipeline.schemas import LANDING_EVENTS
     from pipeline.silver import ensure_table, merge_new_events
 
-    names = ("bronze", "silver_events", "order_state", "stuck_orders", "sla_breaches", "order_anomalies")
+    names = (
+        "bronze",
+        "silver_events",
+        "order_state",
+        "stuck_orders",
+        "sla_breaches",
+        "order_anomalies",
+        "order_metrics",
+    )
     tables = {name: f"{prefix}_{name}" for name in names}
     for t in tables.values():
         spark.sql(f"DROP TABLE IF EXISTS {t}")
@@ -128,6 +137,12 @@ def run_pipeline(spark, files: list[Path], prefix: str, as_of: datetime) -> dict
             .mode("overwrite")
             .saveAsTable(tables[name])
         )
+    (
+        order_metrics(state, as_of, load_metrics_window(), sla.fallback_replay, sla.compression_factor)
+        .write.format("delta")
+        .mode("overwrite")
+        .saveAsTable(tables["order_metrics"])
+    )
     return tables
 
 
@@ -272,6 +287,43 @@ def test_order_anomalies_differ_only_on_orders_with_a_missing_event(spark, runs)
     assert ({(o, "shipped_without_payment") for o in orders_with(m, "MISSING_PAYMENT")}) <= b
 
 
+FLOW_COLUMNS = {
+    "orders_created": "ORDER_CREATED",
+    "orders_paid": "PAYMENT_COMPLETED",
+    "orders_shipped": "SHIPPED",
+    "orders_delivered": "DELIVERED",
+}
+
+
+def test_metric_totals_differ_by_exactly_the_dropped_events(spark, runs):
+    """Duplicates and late events don't inflate the counts; each dropped event removes exactly one."""
+    dropped = [
+        e["event_type"]
+        for f in runs["manifest"]
+        if f["fault_type"] in ("MISSING_PAYMENT", "MISSING_SHIPMENT")
+        for e in f["events"]
+    ]
+    a, b = (spark.table(runs[r]["order_metrics"]).agg(*(F.sum(c).alias(c) for c in FLOW_COLUMNS)).first() for r in "ab")
+    assert {c: a[c] - b[c] for c in FLOW_COLUMNS} == {c: dropped.count(t) for c, t in FLOW_COLUMNS.items()}
+
+
+def test_metrics_are_identical_for_orders_without_a_missing_event(spark, runs):
+    """Recompute the metrics on order_state minus the orders that lost an event: A and B must agree row for row,
+    including the stuck snapshots and p95, so late arrivals changed nothing."""
+    from pipeline.gold import order_metrics
+
+    m = runs["manifest"]
+    missing = sorted(orders_with(m, "MISSING_PAYMENT") | orders_with(m, "MISSING_SHIPMENT"))
+    sla = load_sla_config()
+
+    def rows(run: str) -> list:
+        state = spark.table(runs[run]["order_state"]).filter(~F.col("order_id").isin(missing))
+        built = order_metrics(state, runs["as_of"], load_metrics_window(), sla.fallback_replay, sla.compression_factor)
+        return built.collect()
+
+    assert rows("a") == rows("b")
+
+
 def test_print_results(spark, runs):
     """Not an assertion: the numbers for test_design.md and the README. Run with -s to see them."""
     m = runs["manifest"]
@@ -297,3 +349,5 @@ def test_print_results(spark, runs):
     status = olist.load(load_replay_config().dataset_dir).orders.set_index("order_id")["order_status"]
     stuck_a = [r["order_id"] for r in spark.table(runs["a"]["stuck_orders"]).select("order_id").collect()]
     print(f"Olist order_status of the stuck orders in A: {status.loc[stuck_a].value_counts().to_dict()}")
+    print("order_metrics B (expected in Free Edition):")
+    spark.table(runs["b"]["order_metrics"]).drop("as_of").orderBy("window_start").show(40, truncate=False)

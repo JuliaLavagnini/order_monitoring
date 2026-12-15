@@ -1,13 +1,16 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # Gold: `gold.stuck_orders`, `gold.sla_breaches` and `gold.order_anomalies`
+# MAGIC # Gold: stuck orders, SLA breaches, anomalies and 15-minute metrics
 # MAGIC
 # MAGIC `stuck_orders`: paid orders not shipped by their deadline. `sla_breaches`: every missed deadline, open
 # MAGIC (the same orders as stuck_orders) or closed (handed over late), with how long it waited. `order_anomalies`:
 # MAGIC one row per order and problem (stuck, shipped without payment, delivered without shipment, events out of order).
 # MAGIC The pipeline can't tell injected faults from real problems, so on a faulted run this table holds both.
+# MAGIC `order_metrics_15min`: one row per 15 replay minutes (about 42 days of Olist time at x4000) with order
+# MAGIC counts, the backlog at the end of the window, the late rate of the orders paid in it and p95
+# MAGIC payment-to-shipment time.
 # MAGIC
-# MAGIC All three are snapshots as of one moment on the replay clock (`as_of`), rebuilt in full and overwritten
+# MAGIC All four are snapshots as of one moment on the replay clock (`as_of`), rebuilt in full and overwritten
 # MAGIC every run.
 # MAGIC They are computed in one notebook so they always share the same `as_of` and agree with each other.
 # MAGIC Overwriting is idempotent, and it has to be a full rebuild: an order becomes stuck when the clock passes
@@ -22,12 +25,14 @@ import os
 import sys
 from datetime import datetime
 
+from pyspark.sql import functions as F
+
 repo_root = os.path.abspath(os.path.join(os.getcwd(), ".."))
 if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
-from pipeline.config import load_sla_config  # noqa: E402
-from pipeline.gold import order_anomalies, sla_breaches, stuck_orders  # noqa: E402
+from pipeline.config import load_metrics_window, load_sla_config  # noqa: E402
+from pipeline.gold import order_anomalies, order_metrics, sla_breaches, stuck_orders  # noqa: E402
 
 # COMMAND ----------
 
@@ -40,6 +45,7 @@ state_table = f"{catalog}.silver.order_state"
 stuck_table = f"{catalog}.gold.stuck_orders"
 breaches_table = f"{catalog}.gold.sla_breaches"
 anomalies_table = f"{catalog}.gold.order_anomalies"
+metrics_table = f"{catalog}.gold.order_metrics_15min"
 
 spark.conf.set("spark.sql.session.timeZone", "UTC")
 
@@ -66,6 +72,13 @@ for build, table in (
         .option("overwriteSchema", "true")
         .saveAsTable(table)
     )
+
+(
+    order_metrics(state, as_of, load_metrics_window(), sla.fallback_replay, sla.compression_factor)
+    .write.mode("overwrite")
+    .option("overwriteSchema", "true")
+    .saveAsTable(metrics_table)
+)
 
 # COMMAND ----------
 
@@ -131,3 +144,21 @@ mismatch = spark.sql(f"""
     (SELECT order_id FROM {stuck_table} EXCEPT SELECT order_id FROM {anomalies_table} WHERE anomaly_type = 'stuck')
 """).count()
 assert mismatch == 0, f"{mismatch} orders differ between stuck anomalies and stuck_orders"
+
+# COMMAND ----------
+
+display(spark.table(metrics_table).orderBy("window_start"))
+
+# COMMAND ----------
+
+# Consistency check: the last window's snapshot is taken at as_of, so its stuck count is gold.stuck_orders.
+last_stuck = spark.table(metrics_table).orderBy(F.col("window_start").desc()).first()["stuck"]
+stuck_now = spark.table(stuck_table).count()
+assert last_stuck == stuck_now, f"last window says {last_stuck} stuck, stuck_orders has {stuck_now}"
+
+# COMMAND ----------
+
+# Consistency check: paid_late uses the sla_breaches rule, so over all windows it is the breaches with a payment.
+paid_late_total = spark.table(metrics_table).agg(F.sum("paid_late")).first()[0]
+paid_breaches = spark.table(breaches_table).filter(F.col("paid_at").isNotNull()).count()
+assert paid_late_total == paid_breaches, f"paid_late adds up to {paid_late_total}, sla_breaches has {paid_breaches}"
