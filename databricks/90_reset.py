@@ -34,9 +34,8 @@ folders = [
 ]
 
 if dbutils.widgets.get("confirm").strip() != "reset":
-    print("Nothing done. This would drop:")
-    print("\n".join(tables + folders))
-    dbutils.notebook.exit("not confirmed")
+    # exit() replaces the cell's output, so the list goes in the exit message rather than in print().
+    dbutils.notebook.exit("Nothing done (confirm is not 'reset'). This would delete: " + ", ".join(tables + folders))
 
 # COMMAND ----------
 
