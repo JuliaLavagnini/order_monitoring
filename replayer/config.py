@@ -77,20 +77,32 @@ def load_fault_config(path: Path = PROJECT_ROOT / "config.toml") -> FaultConfig:
         raise SystemExit("fault rates must be >= 0 and add up to at most 1 (one fault per order)")
     dup_min, dup_max = (float(x) for x in raw["duplicate_delay_seconds"])
     late_min, late_max = (float(x) for x in raw["late_delay_seconds"])
-    return FaultConfig(
-        **rates, duplicate_delay_seconds=(dup_min, dup_max), late_delay_seconds=(late_min, late_max)
-    )
+    return FaultConfig(**rates, duplicate_delay_seconds=(dup_min, dup_max), late_delay_seconds=(late_min, late_max))
+
+
+def env_file(project_root: Path = PROJECT_ROOT) -> Path:
+    """Which settings file to read: .env (local Docker) by default, .env.<name> when ORDER_MONITORING_ENV=<name>.
+
+    Lets the same code target the local server or Azure SQL without editing files, e.g.
+    `$env:ORDER_MONITORING_ENV = "azure"` in PowerShell reads .env.azure.
+    """
+    name = os.environ.get("ORDER_MONITORING_ENV", "").strip()
+    return project_root / (f".env.{name}" if name else ".env")
 
 
 def load_db_settings() -> DbSettings:
-    load_dotenv(PROJECT_ROOT / ".env")  # doesn't override variables already set in the environment
+    path = env_file()
+    if not path.exists():
+        raise SystemExit(f"Settings file {path.name} not found (see .env.example)")
+    load_dotenv(path)  # doesn't override variables already set in the environment
     try:
         return DbSettings(
             server=os.environ["SQL_SERVER"],
             database=os.environ["SQL_DATABASE"],
             user=os.environ["SQL_USER"],
-            password=os.environ["MSSQL_SA_PASSWORD"],
+            # SQL_PASSWORD for Azure; locally the replayer logs in as sa, whose password Docker also needs
+            password=os.environ.get("SQL_PASSWORD") or os.environ["MSSQL_SA_PASSWORD"],
             trust_server_certificate=os.environ.get("SQL_TRUST_SERVER_CERTIFICATE", "no").lower() == "yes",
         )
     except KeyError as missing:
-        raise SystemExit(f"Missing setting {missing} in .env (see .env.example)") from None
+        raise SystemExit(f"Missing setting {missing} in {path.name} (see .env.example)") from None
