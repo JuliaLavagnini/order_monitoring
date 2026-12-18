@@ -1,0 +1,38 @@
+resources:
+  jobs:
+    order_monitoring_pipeline:
+      name: order_monitoring_pipeline
+      trigger:
+        pause_status: PAUSED
+        file_arrival:
+          url: /Volumes/dbw_order_monitoring/order_monitoring/landing/order_events/
+          min_time_between_triggers_seconds: 60
+      tasks:
+        - task_key: bronze
+          notebook_task:
+            notebook_path: /Workspace/Users/${workspace.current_user.userName}/order_monitoring/databricks/01_bronze
+            source: WORKSPACE
+        - task_key: silver_events
+          depends_on:
+            - task_key: bronze
+          notebook_task:
+            notebook_path: /Workspace/Users/${workspace.current_user.userName}/order_monitoring/databricks/02_silver_events
+            source: WORKSPACE
+        - task_key: order_state
+          depends_on:
+            - task_key: silver_events
+          notebook_task:
+            notebook_path: /Workspace/Users/${workspace.current_user.userName}/order_monitoring/databricks/03_silver_order_state
+            source: WORKSPACE
+        - task_key: gold
+          depends_on:
+            - task_key: order_state
+          notebook_task:
+            notebook_path: /Workspace/Users/${workspace.current_user.userName}/order_monitoring/databricks/04_gold
+            source: WORKSPACE
+      queue:
+        enabled: true
+      parameters:
+        - name: catalog
+          default: dbw_order_monitoring
+      performance_target: PERFORMANCE_OPTIMIZED

@@ -1,0 +1,307 @@
+{
+    "$schema": "http://schema.management.azure.com/schemas/2015-01-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "factoryName": {
+            "type": "string",
+            "metadata": "Data Factory name",
+            "defaultValue": "adf-order-monitoring-jl"
+        },
+        "ls_adls_landing_properties_typeProperties_url": {
+            "type": "string",
+            "defaultValue": "https://<your-storage-account>.dfs.core.windows.net/"
+        },
+        "ls_azure_sql_properties_typeProperties_server": {
+            "type": "string",
+            "defaultValue": "<your-sql-server>.database.windows.net"
+        },
+        "ls_azure_sql_properties_typeProperties_database": {
+            "type": "string",
+            "defaultValue": "order_monitoring"
+        }
+    },
+    "variables": {
+        "factoryId": "[concat('Microsoft.DataFactory/factories/', parameters('factoryName'))]"
+    },
+    "resources": [
+        {
+            "name": "[concat(parameters('factoryName'), '/pl_export_order_events')]",
+            "type": "Microsoft.DataFactory/factories/pipelines",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "activities": [
+                    {
+                        "name": "GetWindow",
+                        "type": "Lookup",
+                        "dependsOn": [],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "typeProperties": {
+                            "source": {
+                                "type": "AzureSqlSource",
+                                "sqlReaderStoredProcedureName": "[[dbo].[usp_get_export_window]",
+                                "storedProcedureParameters": {
+                                    "job_name": {
+                                        "type": "String",
+                                        "value": {
+                                            "value": "@pipeline().parameters.job_name",
+                                            "type": "Expression"
+                                        }
+                                    },
+                                    "settle_seconds": {
+                                        "type": "Int32",
+                                        "value": {
+                                            "value": "@pipeline().parameters.settle_seconds",
+                                            "type": "Expression"
+                                        }
+                                    }
+                                },
+                                "queryTimeout": "02:00:00",
+                                "partitionOption": "None"
+                            },
+                            "dataset": {
+                                "referenceName": "ds_azure_sql",
+                                "type": "DatasetReference",
+                                "parameters": {}
+                            }
+                        }
+                    },
+                    {
+                        "name": "HasNewRows",
+                        "type": "IfCondition",
+                        "dependsOn": [
+                            {
+                                "activity": "GetWindow",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "userProperties": [],
+                        "typeProperties": {
+                            "expression": {
+                                "value": "@equals(activity('GetWindow').output.firstRow.has_new_rows, 1)",
+                                "type": "Expression"
+                            },
+                            "ifTrueActivities": [
+                                {
+                                    "name": "CopyNewRows",
+                                    "type": "Copy",
+                                    "dependsOn": [],
+                                    "policy": {
+                                        "timeout": "0.12:00:00",
+                                        "retry": 0,
+                                        "retryIntervalInSeconds": 30,
+                                        "secureOutput": false,
+                                        "secureInput": false
+                                    },
+                                    "userProperties": [],
+                                    "typeProperties": {
+                                        "source": {
+                                            "type": "AzureSqlSource",
+                                            "sqlReaderQuery": {
+                                                "value": "@concat('SELECT row_id, LOWER(CONVERT(VARCHAR(36), event_id)) AS event_id, order_id, event_type, source_event_time, event_time, shipping_deadline, inserted_at, customer_state, order_value FROM dbo.order_events WHERE inserted_at > CONVERT(DATETIME2(6), ''', activity('GetWindow').output.firstRow.old_watermark, ''', 121) AND inserted_at <= CONVERT(DATETIME2(6), ''', activity('GetWindow').output.firstRow.new_watermark, ''', 121) ORDER BY inserted_at, row_id')",
+                                                "type": "Expression"
+                                            },
+                                            "queryTimeout": "02:00:00",
+                                            "partitionOption": "None"
+                                        },
+                                        "sink": {
+                                            "type": "ParquetSink",
+                                            "storeSettings": {
+                                                "type": "AzureBlobFSWriteSettings"
+                                            },
+                                            "formatSettings": {
+                                                "type": "ParquetWriteSettings"
+                                            }
+                                        },
+                                        "enableStaging": false,
+                                        "translator": {
+                                            "type": "TabularTranslator",
+                                            "typeConversion": true,
+                                            "typeConversionSettings": {
+                                                "allowDataTruncation": true,
+                                                "treatBooleanAsNumber": false
+                                            }
+                                        }
+                                    },
+                                    "inputs": [
+                                        {
+                                            "referenceName": "ds_azure_sql",
+                                            "type": "DatasetReference",
+                                            "parameters": {}
+                                        }
+                                    ],
+                                    "outputs": [
+                                        {
+                                            "referenceName": "ds_landing_parquet",
+                                            "type": "DatasetReference",
+                                            "parameters": {
+                                                "file_name": {
+                                                    "value": "@activity('GetWindow').output.firstRow.file_name",
+                                                    "type": "Expression"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                },
+                                {
+                                    "name": "SetWatermark",
+                                    "type": "SqlServerStoredProcedure",
+                                    "dependsOn": [
+                                        {
+                                            "activity": "CopyNewRows",
+                                            "dependencyConditions": [
+                                                "Succeeded"
+                                            ]
+                                        }
+                                    ],
+                                    "policy": {
+                                        "timeout": "0.12:00:00",
+                                        "retry": 0,
+                                        "retryIntervalInSeconds": 30,
+                                        "secureOutput": false,
+                                        "secureInput": false
+                                    },
+                                    "userProperties": [],
+                                    "typeProperties": {
+                                        "storedProcedureName": "[[dbo].[usp_set_export_watermark]",
+                                        "storedProcedureParameters": {
+                                            "job_name": {
+                                                "value": {
+                                                    "value": "@pipeline().parameters.job_name",
+                                                    "type": "Expression"
+                                                },
+                                                "type": "String"
+                                            },
+                                            "watermark": {
+                                                "value": {
+                                                    "value": "@activity('GetWindow').output.firstRow.new_watermark",
+                                                    "type": "Expression"
+                                                },
+                                                "type": "String"
+                                            }
+                                        }
+                                    },
+                                    "linkedServiceName": {
+                                        "referenceName": "ls_azure_sql",
+                                        "type": "LinkedServiceReference"
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ],
+                "concurrency": 1,
+                "policy": {
+                    "elapsedTimeMetric": {}
+                },
+                "parameters": {
+                    "job_name": {
+                        "type": "string",
+                        "defaultValue": "order_events"
+                    },
+                    "settle_seconds": {
+                        "type": "int",
+                        "defaultValue": 5
+                    }
+                },
+                "annotations": [],
+                "lastPublishTime": "2026-12-18T01:00:25Z"
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/datasets/ds_azure_sql')]",
+                "[concat(variables('factoryId'), '/datasets/ds_landing_parquet')]",
+                "[concat(variables('factoryId'), '/linkedServices/ls_azure_sql')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/ls_adls_landing')]",
+            "type": "Microsoft.DataFactory/factories/linkedServices",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "annotations": [],
+                "type": "AzureBlobFS",
+                "typeProperties": {
+                    "url": "[parameters('ls_adls_landing_properties_typeProperties_url')]"
+                }
+            },
+            "dependsOn": []
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/ls_azure_sql')]",
+            "type": "Microsoft.DataFactory/factories/linkedServices",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "annotations": [],
+                "type": "AzureSqlDatabase",
+                "typeProperties": {
+                    "server": "[parameters('ls_azure_sql_properties_typeProperties_server')]",
+                    "database": "[parameters('ls_azure_sql_properties_typeProperties_database')]",
+                    "encrypt": "mandatory",
+                    "trustServerCertificate": false,
+                    "authenticationType": "SystemAssignedManagedIdentity"
+                }
+            },
+            "dependsOn": []
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/ds_landing_parquet')]",
+            "type": "Microsoft.DataFactory/factories/datasets",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "linkedServiceName": {
+                    "referenceName": "ls_adls_landing",
+                    "type": "LinkedServiceReference"
+                },
+                "parameters": {
+                    "file_name": {
+                        "type": "string"
+                    }
+                },
+                "annotations": [],
+                "type": "Parquet",
+                "typeProperties": {
+                    "location": {
+                        "type": "AzureBlobFSLocation",
+                        "fileName": {
+                            "value": "@dataset().file_name",
+                            "type": "Expression"
+                        },
+                        "folderPath": "order_events",
+                        "fileSystem": "landing"
+                    },
+                    "compressionCodec": "snappy"
+                },
+                "schema": []
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/linkedServices/ls_adls_landing')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/ds_azure_sql')]",
+            "type": "Microsoft.DataFactory/factories/datasets",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "linkedServiceName": {
+                    "referenceName": "ls_azure_sql",
+                    "type": "LinkedServiceReference"
+                },
+                "annotations": [],
+                "type": "AzureSqlTable",
+                "schema": [],
+                "typeProperties": {}
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/linkedServices/ls_azure_sql')]"
+            ]
+        }
+    ]
+}
