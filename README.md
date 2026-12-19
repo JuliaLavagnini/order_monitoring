@@ -2,9 +2,19 @@
 
 [![tests](https://github.com/JuliaLavagnini/order_monitoring/actions/workflows/ci.yml/badge.svg)](https://github.com/JuliaLavagnini/order_monitoring/actions/workflows/ci.yml)
 
-A near real-time pipeline that finds e-commerce orders where payment has gone through but nothing has shipped by the seller's deadline. A support team could use the list to contact a customer before they give up on the order.
+## The problem
 
-I replay the Olist Brazilian E-Commerce dataset as a stream of order events, inject duplicate, late and missing events on purpose, and test that the pipeline handles each of them. It runs locally on Python, SQL Server, Databricks Free Edition and Delta Lake, and on Azure with Azure SQL, Azure Data Factory, ADLS Gen2 and Azure Databricks. A Power BI report on the gold tables is next.
+An online marketplace takes the customer's payment straight away, then relies on each seller to hand the item to a carrier by a deadline. When a seller misses it, nobody notices until the customer complains or asks for a refund, and by then the sale is usually lost.
+
+The support team wants a list of orders that have been paid for but not handed to a carrier by the seller's deadline, updated every few minutes, so they can chase the seller or contact the customer first. The list has to be right. Like most event sources, the order system sometimes sends an event twice, sends it late or loses it. A false alarm wastes an agent's time, and a missed order loses a customer.
+
+## What I built
+
+A pipeline on Azure that reads order events from Azure SQL, copies the new ones every 5 minutes with Data Factory, and builds the list in Databricks with Delta Lake. In a one-hour test, an event reached the list in a median of 5 minutes (7.7 minutes at the 95th percentile).
+
+Run on two years of real orders, it found 1,635 that were paid but never handed to a carrier on time. I also injected 300 duplicate, late and missing events, and a test checks that each one was handled correctly.
+
+The orders come from the public Olist Brazilian E-Commerce dataset, replayed as a live stream. The duplicates, delays and gaps are injected on purpose, so the test knows exactly what the right answer is.
 
 ## Results
 
