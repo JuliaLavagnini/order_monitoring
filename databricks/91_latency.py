@@ -39,6 +39,7 @@ files = spark.createDataFrame(
 gold_commits = spark.sql(f"DESCRIBE HISTORY {catalog}.gold.stuck_orders").select(F.col("timestamp").alias("gold_at"))
 
 rows = spark.table(f"{catalog}.bronze.order_events_raw").select(
+    "row_id",  # unique per row; without it, rows sharing an inserted_at would collapse into one below
     F.regexp_extract("_source_file", r"[^/]+$", 0).alias("file_name"),
     "inserted_at",
     "_ingested_at",
@@ -49,7 +50,7 @@ rows = spark.table(f"{catalog}.bronze.order_events_raw").select(
 timed = (
     rows.join(files, "file_name", "left")
     .join(gold_commits, F.col("gold_at") >= F.col("_ingested_at"), "left")
-    .groupBy("file_name", "inserted_at", "file_landed_at", "_ingested_at")
+    .groupBy("row_id", "file_name", "inserted_at", "file_landed_at", "_ingested_at")
     .agg(F.min("gold_at").alias("gold_at"))
 )
 
