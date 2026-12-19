@@ -132,6 +132,20 @@ Most of the delay is the export schedule. I chose 5 minutes to keep the number o
 
 Up to 18 December 2026 the whole project had cost £6.27 of my Azure credit. £5.23 of that was serverless notebooks I ran by hand while setting things up and checking results. The job runs that make up the actual pipeline cost £0.24, Azure SQL £0.09 and Data Factory £0.03. So the expensive part was me working interactively, and the scheduled pipeline itself costs very little. I keep both triggers off when I'm not using them.
 
+## Problems I ran into
+
+These are the ones that taught me something. Most of them didn't fail loudly, which is what made them worth writing down.
+
+| Problem | Cause | Fix |
+|---|---|---|
+| Bronze loaded 0 rows and reported no error | I had uploaded the file outside `landing/order_events`, and Auto Loader treats a missing folder the same as an empty one | `01_bronze` now fails if the landing folder doesn't exist |
+| Rows at the watermark boundary would have been exported twice | `inserted_at` was `DATETIME2(7)` (100 ns), but Python, Parquet and Spark keep microseconds, so a stored watermark could end up just below the last row it covered | `DATETIME2(6)` for `inserted_at` and the watermark |
+| A test run in my container passed while testing nothing | `pip install` timed out inside a shell pipe, and the pipe hid the failed exit code | `set -o pipefail` and a longer pip timeout |
+| The share of stuck orders per window climbed to 100% | Olist orders that never shipped stay stuck for ever, so the backlog only grows and the ratio says nothing | Replaced it with the late rate of the orders paid in each window, leaving out orders not yet decided |
+| Running one cell of the reset notebook skipped its safety check | The `confirm` check sat in an earlier cell | Moved the check into the same cell as the deletes |
+| Databricks couldn't read the landing files on Azure: "Request for user delegation key is not authorized" | Unity Catalog gives compute a user delegation SAS, and asking for the key needs a role on the whole storage account | Gave the access connector Storage Blob Delegator on the account, which grants no data access by itself |
+| My first latency count found 2,444 rows instead of 8,341 | I grouped by `inserted_at`, and every row inserted in one statement gets the same timestamp | Grouped by `row_id`; counting the rows in each watermark window in Azure SQL showed the export had lost nothing |
+
 ## Data
 
 The source data is the [Olist Brazilian E-Commerce dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) from Kaggle, published by Olist. The `dataset/` folder holds the four files the pipeline uses: orders, order items, customers and payments. They are redistributed unchanged under the dataset's licence, CC BY-NC-SA 4.0, for non-commercial use. The other files in the original dataset are left out.
