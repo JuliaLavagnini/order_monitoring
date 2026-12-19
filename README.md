@@ -113,7 +113,20 @@ The exported Data Factory pipeline is in `pipeline/adf/` as an ARM template, wit
 
 I replayed the same faulted 5,000-order sample into Azure SQL and ran it through Data Factory and Azure Databricks. Every number matched the Free Edition run: 19,720 rows in bronze (19,620 distinct events), 19,620 in silver, 5,000 orders, 130 stuck orders, 394 closed and 130 open SLA breaches, and 18 metric windows.
 
-Latency: [to fill in from the measurement run on 19 December 2026].
+### Latency
+
+I measured it on 19 December 2026 with a 60-minute paced replay of the full dataset into Azure SQL, with Data Factory running every 5 minutes and the job's file arrival trigger switched on. In that hour the replayer sent 8,341 events. `databricks/91_latency.py` works out each row's timings from timestamps the pipeline already records: `inserted_at` in Azure SQL, the landing file's write time, `_ingested_at` in bronze and the commit to `gold.stuck_orders` in the Delta history.
+
+From the insert into Azure SQL to the row showing in `gold.stuck_orders`, the median was 5.0 minutes and the 95th percentile 7.7 minutes. The fastest row took 1.5 minutes and the slowest 9.9 minutes. All 8,341 rows arrived, and each file held exactly the rows in its watermark window.
+
+| Stage | Median | 95th percentile |
+|---|---|---|
+| Waiting for the next Data Factory run, plus the copy | 3.6 min | 5.7 min |
+| File written to row in bronze | 15 s | 70 s |
+| Bronze to gold | 52 s | 90 s |
+| End to end | 5.0 min | 7.7 min |
+
+Most of the delay is the export schedule. I chose 5 minutes to keep the number of Data Factory runs down; a shorter interval would cut the wait at the cost of more runs. Two of the Data Factory runs took almost 4 minutes, one of them for only 4 rows, so the extra time wasn't the amount of data. I haven't found the cause yet.
 
 ### Cost
 
