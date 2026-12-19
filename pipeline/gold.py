@@ -229,3 +229,38 @@ def order_metrics(
         .withColumn("as_of", at)
         .orderBy("window_start")
     )
+
+
+def with_source_windows(metrics: DataFrame, events: DataFrame, compression_factor: float) -> DataFrame:
+    """Add source_window_start and source_window_end: each window's bounds on the Olist clock.
+
+    Window bounds are replay-clock times, which mean nothing to a support team ("09:15" covers about
+    42 days of Olist orders). The replayer compresses linearly, source = anchor_source + (replay -
+    anchor_replay) * factor, so any one event with both times is enough to map back. The earliest
+    event is used: the replayer puts it exactly on the replay start, so for a full replay the first
+    window maps back without rounding error. For any other event the error is at most 2 source
+    seconds (event_time is stored to the millisecond, times 4000), hence rounding to the second.
+
+    Done in Spark with a cross join to the one anchor row, not by collecting the anchor into Python,
+    so session time zones can't shift it.
+    """
+    anchor = (
+        events.orderBy("event_time")
+        .limit(1)
+        .select(
+            F.unix_micros("event_time").alias("_replay_us"),
+            F.unix_micros("source_event_time").alias("_source_us"),
+        )
+    )
+
+    def to_source(col: str):
+        source_us = F.col("_source_us") + (F.unix_micros(F.col(col)) - F.col("_replay_us")) * F.lit(compression_factor)
+        return F.timestamp_seconds(F.round(source_us / 1_000_000).cast("bigint"))
+
+    return (
+        metrics.crossJoin(anchor)
+        .withColumn("source_window_start", to_source("window_start"))
+        .withColumn("source_window_end", to_source("window_end"))
+        .drop("_replay_us", "_source_us")
+        .orderBy("window_start")
+    )

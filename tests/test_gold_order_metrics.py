@@ -118,6 +118,45 @@ def test_shipped_late_counts_and_undecided_orders_are_left_out_of_the_rate(state
     assert (first["orders_paid"], first["paid_late"], first["paid_decided"], first["pct_paid_late"]) == (2, 1, 1, 100.0)
 
 
+def test_source_windows_map_back_to_the_olist_clock_used_by_the_replayer(spark, state):
+    """Events built with the replayer's own compress(), so this checks both sides agree on the mapping."""
+    import pandas as pd
+
+    from pipeline.gold import with_source_windows
+    from replayer.events import compress
+
+    source = pd.Series(pd.to_datetime(["2016-09-04 21:15:19", "2016-10-20 08:00:00", "2017-01-05 12:30:45"]))
+    replay = compress(source, source.min(), pd.Timestamp(T0), FACTOR)
+    events = spark.createDataFrame(
+        [(r.to_pydatetime(), s.to_pydatetime()) for r, s in zip(replay, source, strict=True)],
+        "event_time timestamp, source_event_time timestamp",
+    )
+
+    rows = with_source_windows(spark.createDataFrame(metrics(state(ORDERS))), events, FACTOR).collect()
+    one_window = timedelta(minutes=15) * FACTOR  # 41 days 16 hours of Olist time
+    start = datetime(2016, 9, 4, 21, 15, 19)
+    assert [(r["source_window_start"], r["source_window_end"]) for r in rows] == [
+        (start + i * one_window, start + (i + 1) * one_window) for i in range(3)
+    ]
+
+
+def test_source_windows_give_the_same_answer_whichever_event_is_the_anchor(spark, state):
+    """Only the earliest event is used, but any event on the same linear clock must agree to the second."""
+    from pipeline.gold import with_source_windows
+
+    source_start = datetime(2017, 3, 1, 10, 0, 0)
+
+    def event_at(replay_minutes: float):
+        return (m(replay_minutes), source_start + timedelta(minutes=replay_minutes) * FACTOR)
+
+    windows = spark.createDataFrame(metrics(state(ORDERS)))
+    schema = "event_time timestamp, source_event_time timestamp"
+    from_first = with_source_windows(windows, spark.createDataFrame([event_at(0)], schema), FACTOR).collect()
+    from_later = with_source_windows(windows, spark.createDataFrame([event_at(37.5)], schema), FACTOR).collect()
+    assert [r["source_window_start"] for r in from_first] == [r["source_window_start"] for r in from_later]
+    assert from_first[0]["source_window_start"] == source_start
+
+
 def test_paid_late_adds_up_to_the_breaches_of_paid_orders(state):
     """Same rule as gold.sla_breaches, so over all windows the late orders are the breaches that have a payment."""
     from pyspark.sql import functions as F

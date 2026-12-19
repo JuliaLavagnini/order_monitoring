@@ -162,7 +162,7 @@ The source data is the [Olist Brazilian E-Commerce dataset](https://www.kaggle.c
 
 ## Tests
 
-There are 86 tests, run on every push to `main` and on every pull request (see the badge above). Most use a few hand-made orders shaped like Olist rows rather than the real dataset, so each test checks one rule: the replayer's events and faults, the exporter's watermark, deduplication, the order state, and each gold table. The Spark tests run on local PySpark with Delta and need Java; without it they are skipped.
+There are 88 tests, run on every push to `main` and on every pull request (see the badge above). Most use a few hand-made orders shaped like Olist rows rather than the real dataset, so each test checks one rule: the replayer's events and faults, the exporter's watermark, deduplication, the order state, and each gold table. The Spark tests run on local PySpark with Delta and need Java; without it they are skipped.
 
 The test that matters most is the end-to-end fault test, described in the Results section above and in [docs/test_design.md](docs/test_design.md).
 

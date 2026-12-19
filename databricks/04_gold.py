@@ -8,7 +8,8 @@
 # MAGIC The pipeline can't tell injected faults from real problems, so on a faulted run this table holds both.
 # MAGIC `order_metrics_15min`: one row per 15 replay minutes (about 42 days of Olist time at x4000) with order
 # MAGIC counts, the backlog at the end of the window, the late rate of the orders paid in it and p95
-# MAGIC payment-to-shipment time.
+# MAGIC payment-to-shipment time. `source_window_start` and `source_window_end` give each window's bounds on the
+# MAGIC Olist clock, for charts a support team can read.
 # MAGIC
 # MAGIC All four are snapshots as of one moment on the replay clock (`as_of`), rebuilt in full and overwritten
 # MAGIC every run.
@@ -32,7 +33,13 @@ if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
 from pipeline.config import load_metrics_window, load_sla_config  # noqa: E402
-from pipeline.gold import order_anomalies, order_metrics, sla_breaches, stuck_orders  # noqa: E402
+from pipeline.gold import (  # noqa: E402
+    order_anomalies,
+    order_metrics,
+    sla_breaches,
+    stuck_orders,
+    with_source_windows,
+)
 
 # COMMAND ----------
 
@@ -74,7 +81,11 @@ for build, table in (
     )
 
 (
-    order_metrics(state, as_of, load_metrics_window(), sla.fallback_replay, sla.compression_factor)
+    with_source_windows(
+        order_metrics(state, as_of, load_metrics_window(), sla.fallback_replay, sla.compression_factor),
+        spark.table(events_table),
+        sla.compression_factor,
+    )
     .write.mode("overwrite")
     .option("overwriteSchema", "true")
     .saveAsTable(metrics_table)
