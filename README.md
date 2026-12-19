@@ -4,7 +4,7 @@
 
 A near real-time pipeline that finds e-commerce orders where payment has gone through but nothing has shipped by the seller's deadline. A support team could use the list to contact a customer before they give up on the order.
 
-I replay the Olist Brazilian E-Commerce dataset as a stream of order events, inject duplicate, late and missing events on purpose, and test that the pipeline handles each of them. So far it runs on Python, SQL Server, Databricks and Delta Lake. Moving it to Azure (Azure SQL, Azure Data Factory and Azure Databricks) is the next step, then a Power BI report on the gold tables. Until then a small Python exporter does the job Data Factory will do.
+I replay the Olist Brazilian E-Commerce dataset as a stream of order events, inject duplicate, late and missing events on purpose, and test that the pipeline handles each of them. It runs locally on Python, SQL Server, Databricks Free Edition and Delta Lake, and on Azure with Azure SQL, Azure Data Factory, ADLS Gen2 and Azure Databricks. A Power BI report on the gold tables is next.
 
 ## Results
 
@@ -31,7 +31,7 @@ The end-to-end test replays a sample of 5,000 orders twice, once clean and once 
 
 How the test works, and what it doesn't cover, is in [docs/test_design.md](docs/test_design.md).
 
-I built and measured all of this in Databricks Free Edition. None of these numbers come from Azure yet. Every count above was also checked against a separate pandas calculation straight from SQL Server, and they matched.
+I built and measured all of this in Databricks Free Edition. Every count above was also checked against a separate pandas calculation straight from SQL Server, and they matched. The Azure version gives the same results on the same data (see below).
 
 ## How it works
 
@@ -68,13 +68,64 @@ I used MERGE for deduplication instead of `dropDuplicatesWithinWatermark`. The w
 
 Databricks Free Edition is serverless only and doesn't support continuous streaming triggers. Each notebook uses `trigger(availableNow=True)`: it processes whatever is new since the last run and then stops. Run on a schedule, that is near real-time in minutes, not true streaming.
 
+## On Azure
+
+The same notebooks run on Azure with no code changes. Only the parts around them change: Azure SQL replaces SQL Server in Docker, Data Factory replaces my Python exporter, and a Databricks job runs the notebooks when a new file lands.
+
+```
+replayer (Python, my laptop) -> Azure SQL, dbo.order_events
+                                    |
+                                    v  Data Factory, every 5 minutes: Lookup -> If -> Copy -> stored procedure
+                              ADLS Gen2, landing container (Parquet)
+                                    |
+                                    v  Databricks job, file arrival trigger, serverless
+                 01_bronze -> 02_silver_events -> 03_silver_order_state -> 04_gold
+```
+
+| Resource | Setting |
+|---|---|
+| Azure SQL Database | Basic tier (5 DTU), Denmark East |
+| Data Factory | Denmark East, system-assigned managed identity |
+| Storage account | ADLS Gen2 (hierarchical namespace), LRS, Switzerland North |
+| Azure Databricks | Premium workspace with Unity Catalog, serverless compute, Switzerland North |
+
+The resources sit in two regions because of my student subscription. The free Azure SQL offer failed with `ProvisioningDisabled` in every region I tried, and SQL servers weren't available in Switzerland North at all, so the database ended up in Denmark East on the Basic tier, which costs about £4 a month. I didn't pick serverless General Purpose because the export runs every few minutes and would keep it from ever pausing.
+
+### The export
+
+The Data Factory pipeline does what my local exporter does. A Lookup calls `usp_get_export_window`, which reads the last watermark from `dbo.export_watermark` and works out the new upper bound: the latest `inserted_at` that is at least 5 seconds old, so a row from a transaction that is still open can't be skipped. If there are new rows, a Copy activity writes them to one Parquet file, and only after the copy succeeds does `usp_set_export_watermark` move the watermark. If the copy fails, the watermark stays put and the next run sends the same rows again. Bronze may then see a row twice, and silver's MERGE removes it. The pipeline's concurrency is 1, so two runs never read the same window at once.
+
+The watermarks travel between activities as text (`CONVERT` style 121). Data Factory turns `DATETIME2` values into its own date type, which can lose the microseconds, and a watermark that is a few microseconds too low exports the same row again.
+
+Nothing in the pipeline uses a password. Data Factory signs in to Azure SQL with its managed identity, as a contained database user created with `FROM EXTERNAL PROVIDER`. That user can only `SELECT` from `order_events` and run the two procedures. The procedures update the watermark table through ownership chaining, so the identity has no direct permission on it. On the storage side it has Storage Blob Data Contributor.
+
+Data Factory writes Parquet timestamps as INT96, unlike my exporter. `scripts/check_landing_file.py` compares a landing file with the database row by row. Every row and column of the first 19,720-row file matched Azure SQL.
+
+### Databricks
+
+The landing container is an external volume in Unity Catalog, at the same `/Volumes/<catalog>/order_monitoring/landing/order_events` path the notebooks already read, so they didn't need any changes. Databricks reaches the storage through an access connector with Storage Blob Data Contributor on the landing container only. Unity Catalog hands compute a user delegation SAS, and requesting one is an account-level action, so the connector also needs Storage Blob Delegator on the storage account. Without it the first read failed with "Request for user delegation key is not authorized".
+
+The job (`databricks/job_order_monitoring.yml`) runs the four notebooks in order on serverless compute. A file arrival trigger starts it when Data Factory writes a new file, and it allows one run at a time. I didn't set up storage file events, so Auto Loader and the trigger find new files by listing the folder, which is fine at this size.
+
+The exported Data Factory pipeline is in `pipeline/adf/` as an ARM template, with my server and storage names replaced by placeholders.
+
+### Results on Azure
+
+I replayed the same faulted 5,000-order sample into Azure SQL and ran it through Data Factory and Azure Databricks. Every number matched the Free Edition run: 19,720 rows in bronze (19,620 distinct events), 19,620 in silver, 5,000 orders, 130 stuck orders, 394 closed and 130 open SLA breaches, and 18 metric windows.
+
+Latency: [to fill in from the measurement run on 19 December 2026].
+
+### Cost
+
+Up to 18 December 2026 the whole project had cost £6.27 of my Azure credit. £5.23 of that was serverless notebooks I ran by hand while setting things up and checking results. The job runs that make up the actual pipeline cost £0.24, Azure SQL £0.09 and Data Factory £0.03. So the expensive part was me working interactively, and the scheduled pipeline itself costs very little. I keep both triggers off when I'm not using them.
+
 ## Data
 
 The source data is the [Olist Brazilian E-Commerce dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) from Kaggle, published by Olist. The `dataset/` folder holds the four files the pipeline uses: orders, order items, customers and payments. They are redistributed unchanged under the dataset's licence, CC BY-NC-SA 4.0, for non-commercial use. The other files in the original dataset are left out.
 
 ## Tests
 
-There are 79 tests, run on every push to `main` and on every pull request (see the badge above). Most use a few hand-made orders shaped like Olist rows rather than the real dataset, so each test checks one rule: the replayer's events and faults, the exporter's watermark, deduplication, the order state, and each gold table. The Spark tests run on local PySpark with Delta and need Java; without it they are skipped.
+There are 86 tests, run on every push to `main` and on every pull request (see the badge above). Most use a few hand-made orders shaped like Olist rows rather than the real dataset, so each test checks one rule: the replayer's events and faults, the exporter's watermark, deduplication, the order state, and each gold table. The Spark tests run on local PySpark with Delta and need Java; without it they are skipped.
 
 The test that matters most is the end-to-end fault test, described in the Results section above and in [docs/test_design.md](docs/test_design.md).
 
