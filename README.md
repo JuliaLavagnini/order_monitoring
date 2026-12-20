@@ -43,6 +43,24 @@ How the test works, and what it doesn't cover, is in [docs/test_design.md](docs/
 
 I built and measured all of this in Databricks Free Edition. Every count above was also checked against a separate pandas calculation straight from SQL Server, and they matched. The Azure version gives the same results on the same data (see below).
 
+## Dashboard
+
+I built a two-page Power BI report on the gold tables. It reads them from a SQL warehouse in Databricks Free Edition in Import mode, so it shows the clean full run described above, as it stood at the end of the replay.
+
+![Overview page of the dashboard](docs/images/dashboard_overview.png)
+
+The first page is the overview for whoever runs the support team. At the end of the replay 1,636 paid orders were still waiting for a carrier, and 1,635 of them were already past their deadline. The median stuck order was 355 days overdue and the oldest 759. Across all paid orders, 10.6% missed the seller's deadline, counting both late hand-overs and orders that never shipped.
+
+The area chart shows how the backlog built up. The stuck part grows for most of the replay, because Olist orders that were never handed to a carrier stay stuck for good. Each point is one 15-minute window of the replay, which is about 42 days of Olist time. I added `source_window_start` and `source_window_end` to `gold.order_metrics_15min` so the charts can show Olist's own dates instead of times on the replay clock. Next to it, the late rate swings wildly at the end of 2016 because only a handful of orders were paid in those windows, so I show the number of orders paid as columns behind the line.
+
+The second page is the work queue: every stuck order, most overdue first, with slicers for the customer's state and for whether the deadline came from the seller or from the 6-day fallback. The count and the chart follow the slicers, so an agent covering one region sees only their orders.
+
+![Work queue page filtered to two states and seller deadlines](docs/images/dashboard_work_queue_filtered.png)
+
+The unfiltered work queue is in [docs/images/dashboard_work_queue.png](docs/images/dashboard_work_queue.png).
+
+Every figure on both pages matches the numbers from the pipeline run, and I checked the one that wasn't already recorded, the 1,636 awaiting shipment, with a query on the gold table. Figures that describe the backlog at a moment take the last window rather than adding windows together, and the late rate is worked out from the totals, not averaged across windows. The `.pbix` file isn't in the repo because Import mode stores the data inside it.
+
 ## How it works
 
 ```
