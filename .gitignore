@@ -11,6 +11,7 @@ secrets/
 CLAUDE.md
 .claude/
 docs/progress.md
+docs/order-monitor.pbix
 
 # --- Raw data: only the four Olist files the pipeline uses are committed ---
 # "dataset/*" (not "dataset/") so the "!" exceptions below can re-include single files.
